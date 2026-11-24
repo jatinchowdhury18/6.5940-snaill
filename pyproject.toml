@@ -1,0 +1,12 @@
+[project]
+name = "snaill"
+version = "0.1.0"
+description = "Searching Neural Architectures Intended for Low Latency"
+requires-python = ">=3.10"
+dependencies = ["torch", "numpy"]
+
+[project.optional-dependencies]
+dev = ["matplotlib"]
+
+[tool.setuptools]
+packages = ["snaill", "snaill.tasks"]
