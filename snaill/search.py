@@ -1,12 +1,19 @@
 """Search strategies, objective, and the main search loop
 
-Two ways to handle latency (can be combined):
- - Approach A (static_filter): only propose / train candidates whose worst case
+Two ways to handle latency:
+ - Approach A (static_filter on): only propose / train candidates whose worst case
    latency (past + future samples) meets the target
- - Approach B (latency_penalty): score candidates with their measured latency
-   which depends on the trained weights
-   The penalty is only in the search objective for now
-   @TODO: add a penalty to the training loss?
+   Measured latency is then always within the target, so only the loss target matters
+ - Approach B (static_filter off): any candidate can be trained, and its measured
+   latency (which depends on the trained weights) decides whether it meets the target
+
+Ranking (Objective.score, lower is better, compared as tuples):
+ - (0, loss): meets both target_loss and target_ms, ranked by loss
+ - (1, violation): misses a target, ranked by how far off it is
+   violation = log excess over target_loss + latency_penalty * log excess over target_ms
+ - (2, inf): failed to train or evaluate
+The latency term is only in the search objective for now
+@TODO: add a latency penalty to the training loss? (give it its own name)
 """
 
 from __future__ import annotations
@@ -26,8 +33,9 @@ from .task import Task
 @dataclass
 class Objective:
     target_ms: float
+    target_loss: float
     latency_stat: str = "max"  # "max" or "mean" over probes
-    latency_penalty: float = 0.0  # 0 disables the latency term
+    latency_penalty: float = 1.0
     static_filter: bool = True
 
     def static_ok(self, task: Task, config: Config) -> bool:
@@ -39,15 +47,23 @@ class Objective:
         if self.static_filter:  return self.static_ok(task, config)
         return True
 
-    def score(self, r: Result) -> float:
-        """Lower is better (inf for failed candidates)"""
-        if r.status != "ok":  return math.inf
+    def score(self, r: Result) -> tuple[int, float]:
+        """ Returns [category, score]
+            Category 0 means we met both the latency and loss targets
+            Category 1 means we missed one of the targets
+            Category 2 means we had a training error
+        """
+        if r.status != "ok":  return (2, math.inf)
 
-        score = r.loss
-        if self.latency_penalty > 0:
-            excess_latency_ms = max(0.0, r.latency_ms(self.latency_stat) - self.target_ms)
-            score += self.latency_penalty * (excess_latency_ms / self.target_ms)
-        return score
+        # how much did we miss the loss/latency targets by?
+        excess_loss = max(0.0, math.log(r.loss / self.target_loss))
+        excess_latency = max(0.0, math.log(max(r.latency_ms(self.latency_stat), 1e-6) / self.target_ms))
+
+        # we met both targets, so score by loss
+        if excess_loss == 0.0 and excess_latency == 0.0:  return (0, r.loss)
+
+        # we missed a target, so score by excesses
+        return (1, excess_loss + self.latency_penalty * excess_latency)
 
 
 def pareto_front(results: list[Result], latency_stat: str = "max") -> list[Result]:
