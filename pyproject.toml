@@ -7,6 +7,9 @@ dependencies = ["torch", "numpy"]
 
 [project.optional-dependencies]
 dev = ["matplotlib"]
+# SAME-S task. stable-audio-3 itself pins torch==2.7.1, so install it separately with
+# --no-deps (see README)
+same = ["torchaudio", "einops", "safetensors", "huggingface-hub"]
 
 [tool.setuptools]
 packages = ["snaill", "snaill.tasks"]

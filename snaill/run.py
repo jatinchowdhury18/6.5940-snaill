@@ -23,6 +23,8 @@ def log_start(out: Path, args: dict, n_existing: int) -> None:
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="Latency aware neural architecture search")
     p.add_argument("--task", choices=sorted(TASKS), default="wavenet")
+    p.add_argument("--data-root", default=None, help="dataset from tools/make_dataset.py (tasks that use one)")
+    p.add_argument("--compile", action="store_true", help="torch.compile training (tasks that support it)")
     p.add_argument("--strategy", choices=["random", "evolution"], default="evolution")
     p.add_argument("--n-evals", type=int, default=40, help="total results wanted in the store")
     p.add_argument("--budget", type=int, default=150, help="training steps per candidate")
@@ -42,7 +44,10 @@ def main(argv=None) -> None:
     store = ResultStore(out / "results.jsonl")
     log_start(out, vars(args), len(store.load()))
 
-    task = get_task(args.task)
+    task_kwargs = {"data_root": args.data_root} if args.data_root else {}
+    if args.compile:
+        task_kwargs["compile"] = True
+    task = get_task(args.task, **task_kwargs)
     objective = Objective(
         target_ms=args.target_ms,
         target_loss=args.target_loss,

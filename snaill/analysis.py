@@ -26,9 +26,13 @@ class StaticInfo:
     params: int
     macs_per_sample: float
     downsample: int = 1
+    # Task specific worst case latency, if the task can bound it better than past + future
+    latency_bound_samples: int | None = None
 
     @property
     def max_latency_samples(self) -> int:
+        if self.latency_bound_samples is not None:
+            return self.latency_bound_samples
         return self.past_samples + self.future_samples
 
     @property

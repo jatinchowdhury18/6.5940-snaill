@@ -21,6 +21,9 @@ from .analysis import StaticInfo
 
 ApplyFn = Callable[[torch.Tensor], torch.Tensor]
 KINDS = ("click", "noise", "sine")
+# Responses with a peak below this count as dead. Also the floor for the "nonzero" threshold,
+# so every live probe has at least one nonzero sample.
+NOISE_FLOOR = 1e-6
 
 
 @dataclass
@@ -80,10 +83,10 @@ def measure_latency(
     y0 = apply_fn(torch.zeros_like(x))
     r = (y - y0).abs()[:, 0, :]
     peak = r.amax(dim=-1)
-    dead = peak < 1e-8
+    dead = peak < NOISE_FLOOR
 
     first_audible = (r >= (tau * peak)[:, None]).float().argmax(dim=-1)
-    first_nonzero = (r > torch.clamp(1e-5 * peak, min=1e-6)[:, None]).float().argmax(dim=-1)
+    first_nonzero = (r >= torch.clamp(1e-5 * peak, min=NOISE_FLOOR)[:, None]).float().argmax(dim=-1)
     onset_t = torch.tensor(onsets, device=device)
 
     lat = first_audible + static.future_samples - onset_t
