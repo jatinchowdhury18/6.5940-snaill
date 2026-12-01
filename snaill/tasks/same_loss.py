@@ -97,6 +97,9 @@ class SameReconLoss(nn.Module):
         self.fft_sizes = tuple(fft_sizes)
         self.hops = tuple(max(1, round(n * (1 - overlap))) for n in self.fft_sizes)
         self.eps = eps
+        self.phase_weight = 1.0  # Scales the IF and GD terms in the total (parts stay unscaled)
+        # Per term weights in the total, in PARTS order (parts stay unscaled). For diagnosis
+        self.term_weights = (1.0,) * len(PARTS)
         if k_weighting:
             self.register_buffer("k_ir", k_weighting_ir(sample_rate, k_taps), persistent=False)
         else:
@@ -161,8 +164,79 @@ class SameReconLoss(nn.Module):
 
             for i, v in enumerate((contrast, logmag, l_if, l_gd, l_cd)):
                 sums[i] = sums[i] + v
-        total = torch.stack(sums).sum()
+        total = (torch.stack(sums) * torch.tensor(self.term_weights, device=sums[0].device)).sum()
+        if self.phase_weight != 1.0:
+            total = total - (1 - self.phase_weight) * (sums[PARTS.index("if")] + sums[PARTS.index("gd")])
         if not return_parts:
             return total, None
         values = torch.stack(sums).detach().tolist()  # One device sync
         return total, dict(zip(PARTS, values))
+
+
+class HFEnvelopeLoss(nn.Module):
+    """Log energy envelope of high frequency bands at fine time resolution, L1 between
+    prediction and target. Not in the paper.
+
+    Why: the SAME loss is blind to how high band energy is distributed in time at the patch
+    scale (flattening a model's patch-rate high band modulation, 15 to 8.5 dB on our buzz
+    measure, leaves it unchanged), because its log magnitude term normalizes every bin by one
+    global sigma that the loud low end dominates, so quiet high bins sit in its linear,
+    low gradient region. Here each band is normalized by its own level.
+
+    A 32 point STFT at hop 8 (0.7 ms resolution), bins grouped into bands with edges in
+    band_edges_hz, per band energy per frame, log(E + eps * mean_t E_target) per band"""
+
+    def __init__(self, sample_rate: int, n_fft: int = 32, hop: int = 8,
+                 band_edges_hz: tuple[float, ...] = (2000, 4000, 8000, 16000, 22050), eps: float = 0.05) -> None:
+        super().__init__()
+        self.n_fft, self.hop, self.eps = n_fft, hop, eps
+        self.register_buffer("window", torch.hann_window(n_fft), persistent=False)
+        freqs = torch.fft.rfftfreq(n_fft, 1 / sample_rate)
+        bands = []
+        for lo, hi in zip(band_edges_hz[:-1], band_edges_hz[1:]):
+            sel = ((freqs >= lo) & (freqs < hi)).float()
+            if sel.sum() > 0:
+                bands.append(sel)
+        self.register_buffer("bands", torch.stack(bands), persistent=False)  # [n_bands, F]
+
+    def _env(self, x: torch.Tensor) -> torch.Tensor:
+        s = torch.stft(x.flatten(0, 1), self.n_fft, self.hop, window=self.window, return_complex=True)
+        return torch.einsum("bf,nft->nbt", self.bands, s.abs().pow(2))  # [N, n_bands, T]
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        ep = self._env(pred)
+        with torch.no_grad():
+            et = self._env(target.detach())
+            floor = self.eps * et.mean(dim=-1, keepdim=True) + 1e-10
+        return (torch.log(ep + floor) - torch.log(et + floor)).abs().mean()
+
+
+class LogSTFTLoss(nn.Module):
+    """Scale sensitive multi-resolution STFT loss, as in DAC and EnCodec (not in the SAME paper):
+    per resolution, L1 of log10(max(|X|^2, floor)) plus L1 of |X|, on L/R and M/S. The floor
+    is fixed, so unlike the SAME terms it charges for the absolute size of an error. FFT sizes
+    from 16 points (hop 4, about 0.1 ms) see energy changes within a 64-sample patch, which the
+    SAME loss is blind to (NOTES.md)"""
+
+    def __init__(self, fft_sizes: tuple[int, ...] = (16, 32, 64, 128, 256, 512, 1024, 2048), floor: float = 1e-5) -> None:
+        super().__init__()
+        self.fft_sizes = tuple(fft_sizes)
+        self.floor = floor
+        for n in self.fft_sizes:
+            self.register_buffer(f"win_{n}", torch.hann_window(n), persistent=False)
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        def lr_ms(x: torch.Tensor) -> torch.Tensor:
+            l, r = x[:, 0], x[:, 1]
+            return torch.stack([l, r, (l + r) / 2, (l - r) / 2], dim=1).flatten(0, 1)
+
+        p, t = lr_ms(pred), lr_ms(target.detach())
+        loss = pred.new_zeros(())
+        for n in self.fft_sizes:
+            w = getattr(self, f"win_{n}")
+            X = torch.stft(p, n, n // 4, window=w, return_complex=True).abs()
+            with torch.no_grad():
+                Y = torch.stft(t, n, n // 4, window=w, return_complex=True).abs()
+            loss = loss + (torch.log10(X.pow(2).clamp(min=self.floor)) - torch.log10(Y.pow(2).clamp(min=self.floor))).abs().mean()
+            loss = loss + (X - Y).abs().mean()
+        return loss / len(self.fft_sizes)
