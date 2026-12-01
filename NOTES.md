@@ -2,6 +2,8 @@
 
 Decisions, results for the report, and open items. PLAN.md tracks the plan and progress.
 
+**Code state (2026-12-01):** the experiment code behind the results below is commit e74de20 on `same-training` (snapshot before cleanup). The `tools/same_s_*.py`, `make_teacher.py`, `prune_same_s.py` and `reinit_ladder.py` scripts named below, and the `/tmp/snaill_probe` scripts, now live in `scratch/` (git ignored, not committed). They need the snapshot's task options. The dataset is in `data/test_music_2h` (git ignored). The cleaned up task keeps the paper loss at the paper's settings plus waveform MSE (weight 10), lr 1e-4, the Stage 1 adversarial set, and `frame_depth_db` in validation.
+
 ## Decisions
 
 | Date | Decision | Why |

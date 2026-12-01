@@ -4,3 +4,5 @@ runs/
 *.egg-info/
 *.pdf
 .DS_Store
+scratch/
+data/
