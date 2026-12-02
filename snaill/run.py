@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ def log_start(out: Path, args: dict, n_existing: int) -> None:
 
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="Latency aware neural architecture search")
-    p.add_argument("--task", choices=sorted(TASKS), default="wavenet")
+    p.add_argument("--task", "--tasks", dest="task", type=str.lower, choices=sorted(TASKS), default="wavenet")
     p.add_argument("--data-root", default=None, help="dataset from tools/make_dataset.py (tasks that use one)")
     p.add_argument("--compile", action="store_true", help="torch.compile training (tasks that support it)")
     p.add_argument("--strategy", choices=["random", "evolution"], default="evolution")
@@ -35,9 +36,10 @@ def main(argv=None) -> None:
     p.add_argument("--static-filter", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
-    p.add_argument("--out", default="runs/default")
+    p.add_argument("--out", default=None, help="defaults to runs/TASK")
     p.add_argument("--plot", action=argparse.BooleanOptionalAction, default=True)
     args = p.parse_args(argv)
+    args.out = args.out or f"runs/{args.task}"  # One store per task, so searches never resume another task's results
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
