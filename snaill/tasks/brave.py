@@ -29,8 +29,9 @@ Training: RAVE's two phases.
 The paper uses 1M steps of phase 1 then 0.5M of phase 2. Search budgets are far shorter, so by
 default (phase_1_steps=None) the whole budget is phase 1.
 Validation loss: fullband spectral distance on fixed clips, resynthesized from the latent mean.
-Data: random clips from a dataset built by tools/make_dataset.py (data_root), mixed to mono.
-Without data_root it falls back to synthetic noise and sines, for quick tests.
+Data: random clips from data_root (a dataset built by tools/make_dataset.py, or a folder of WAV
+files in data_root/train), mixed to mono. run.py defaults data_root to the BRAVE paper's drumset
+(BRAVE/evaluation/dataset/drumset). Without data_root it falls back to synthetic noise and sines.
 """
 
 from __future__ import annotations

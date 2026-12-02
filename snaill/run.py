@@ -12,6 +12,11 @@ from .search import Objective, pareto_front, run_search
 from .store import ResultStore
 from .tasks import TASKS, get_task
 
+# Dataset each task trains on when --data-root isn't given (tasks not listed use synthetic data)
+DEFAULT_DATA_ROOTS = {
+    "brave": Path(__file__).resolve().parents[2] / "BRAVE" / "evaluation" / "dataset" / "drumset",
+}
+
 
 def log_start(out: Path, args: dict, n_existing: int) -> None:
     """Append this start's settings to args.jsonl (one line per start, so resumes are recorded)
@@ -24,7 +29,11 @@ def log_start(out: Path, args: dict, n_existing: int) -> None:
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="Latency aware neural architecture search")
     p.add_argument("--task", "--tasks", dest="task", type=str.lower, choices=sorted(TASKS), default="wavenet")
-    p.add_argument("--data-root", default=None, help="dataset from tools/make_dataset.py (tasks that use one)")
+    p.add_argument(
+        "--data-root", default=None,
+        help="dataset from tools/make_dataset.py, or a folder with WAV files in train/ "
+        "(brave defaults to BRAVE/evaluation/dataset/drumset)",
+    )
     p.add_argument("--compile", action="store_true", help="torch.compile training (tasks that support it)")
     p.add_argument("--strategy", choices=["random", "evolution"], default="evolution")
     p.add_argument("--n-evals", type=int, default=40, help="total results wanted in the store")
@@ -39,6 +48,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default=None, help="defaults to runs/TASK")
     p.add_argument("--plot", action=argparse.BooleanOptionalAction, default=True)
     args = p.parse_args(argv)
+    if args.data_root is None and args.task in DEFAULT_DATA_ROOTS:
+        args.data_root = str(DEFAULT_DATA_ROOTS[args.task])
     args.out = args.out or f"runs/{args.task}"  # One store per task, so searches never resume another task's results
 
     out = Path(args.out)
