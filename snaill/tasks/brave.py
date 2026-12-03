@@ -18,9 +18,10 @@ Latency: receptive_field() follows every conv, strided conv, transposed conv and
 The lookahead (future) it gives matches the model's gradients exactly. The causal model still looks
 ahead: a latent frame needs a whole hop of input, and the transposed convs reach ratio // 2 frames
 ahead (the PQMF analysis filter's delay takes part of that back).
-As for SAME-S, the static bound is the lookahead alone, which assumes the model reconstructs an
-onset where it happened. The PQMF filters and the trained weights can add delay on top of that,
-which the measured latency picks up.
+The static bound is the lookahead plus the PQMF round trip delay (analysis then synthesis, a near
+pure delay of about half the two filters' lengths, 68 to 528 samples). It assumes the encoder and
+decoder reconstruct an onset where the PQMF puts it. The trained weights can add delay on top of
+that (or start the output early, at large hops), which the measured latency picks up.
 
 Training: RAVE's two phases.
  - Phase 1: multiband + fullband spectral distance (AudioDistanceV1) + 0.1 * KL, Adam 1e-3 (0.5, 0.9)
@@ -123,6 +124,7 @@ class PQMFSupport:
     synthesis_taps: int
     analysis_nonzero: tuple[int, int]  # First and last nonzero tap, over all bands
     synthesis_nonzero: tuple[tuple[int, int], ...]  # Per output phase m (sample n = M f + m)
+    delay: int  # Samples from an input impulse to the peak of inverse(forward(impulse)), worst phase
 
 
 @lru_cache(maxsize=None)
@@ -135,7 +137,24 @@ def pqmf_support(attenuation: float, n_band: int) -> PQMFSupport:
 
     # The inverse flips the band axis, so output phase m comes from synthesis filter M - 1 - m
     syn = tuple(span(pqmf.hki[n_band - 1 - m]) for m in range(n_band))
-    return PQMFSupport(pqmf.analysis_taps, pqmf.synthesis_taps, span(pqmf.hkf), syn)
+    return PQMFSupport(pqmf.analysis_taps, pqmf.synthesis_taps, span(pqmf.hkf), syn, pqmf_delay(pqmf))
+
+
+@torch.no_grad()
+def pqmf_delay(pqmf: CausalPQMF) -> int:
+    """Delay of the PQMF round trip: impulses at every phase of a band frame, through analysis
+    then synthesis, and the largest distance from impulse to output peak.
+    The round trip is near perfect reconstruction, so its output is the input delayed by this much
+    (the filters are symmetric, so the delay is about half their lengths, not their first tap)"""
+    M = pqmf.n_band
+    if M == 1:
+        return 0
+    base = pqmf.analysis_taps + M * pqmf.synthesis_taps  # Away from the start of the signal
+    length = 3 * base + M
+    x = torch.zeros(M, 1, length)
+    x[torch.arange(M), 0, base + torch.arange(M)] = 1.0
+    peaks = pqmf.inverse(pqmf(x))[:, 0, :].abs().argmax(dim=-1)
+    return int((peaks - base - torch.arange(M)).max())
 
 
 def receptive_field_at(cfg: BraveConfig, n: int) -> tuple[int, int]:
@@ -279,8 +298,9 @@ class BraveTask(Task):
                 params=params,
                 macs_per_sample=macs,
                 downsample=cfg.hop,  # Period of the latency pattern
-                # Assumes the model reconstructs an onset near where it happened (see module docstring)
-                latency_bound_samples=future,
+                # Lookahead plus the PQMF delay. Assumes the encoder and decoder reconstruct an
+                # onset where the PQMF puts it (see module docstring)
+                latency_bound_samples=future + pqmf_support(cfg.pqmf_attenuation, cfg.n_band).delay,
             )
         return self._static[key]
 
