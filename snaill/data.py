@@ -52,8 +52,7 @@ class ClipDataset:
         for k in range(n):
             for _ in range(max_tries):
                 clip = self._clip(gen).T.astype(np.float32) / 32768.0
-                # Not clip**2: numpy < 2.3 on Python 3.14 squares large local arrays in
-                # place (its temporary elision misreads 3.14's borrowed references)
+                # Not clip**2: numpy < 2.3 on Python 3.14 squares big arrays in place (temporary elision bug)
                 rms = math.sqrt(float(np.mean(np.square(clip))))
                 if 20 * math.log10(max(rms, 1e-10)) >= self.min_rms_db:
                     break

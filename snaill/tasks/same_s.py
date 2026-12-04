@@ -11,18 +11,14 @@ Baseline structure (BASELINE_CONFIG):
    last 3 layers shifted by 1 latent (chunk_midpoint_shift)
  - Decoder mapping is a kernel 3 conv over patches (conv_mapping)
 
-Search space: patch size (64 by default), stride, chunk size (in latents), midpoint shift,
-decoder conv, depth, width, compression (8x, 16x or 32x, SAME-S is 32x). The latent size follows
-from the compression. The latency bound comes from receptive_field(), which follows the chunk
-structure exactly (see its docstring).
+Search space: patch size, stride, chunk size (in latents), midpoint shift, decoder conv,
+depth, width, compression (latent size follows from it, SAME-S is 32x)
+The latency bound comes from receptive_field(), which follows the chunk structure exactly
 
-Training: the SAME reconstruction loss at the paper's settings (same_loss.py), plus a
-normalised waveform MSE, plus the softnorm latent regulariser, on random clips from a dataset
-built by tools/make_dataset.py (data_root). The paper's loss alone traps training from scratch,
-and the MSE term gets it out (NOTES.md). Optional: the paper's Stage 1 adversarial loss
-(same_adv.py). Without data_root it falls back to synthetic noise and sines, for quick tests.
-
-Validation also reports frame_depth_db, the frame artifact measure (frame_depth()).
+Training: SAME reconstruction loss (same_loss.py) + normalised waveform MSE + softnorm
+regulariser, optionally + the Stage 1 adversarial loss (same_adv.py)
+Data: random clips from tools/make_dataset.py (data_root), or synthetic noise and sines without one
+Validation also reports frame_depth_db (see frame_depth())
 """
 
 from __future__ import annotations
@@ -45,9 +41,8 @@ from .same_loss import FFT_SIZES, SameReconLoss
 # MPS FFTs warn about resizing their output on every call. Harmless
 warnings.filterwarnings("ignore", message="An output with one or more elements was resized")
 
-# The released SAME-S, in this task's config terms (load the weights with load_pretrained).
-# The release also uses variable_stride (one shared new token) and decoder mask noise 0.01,
-# which are optional config keys: {**BASELINE_CONFIG, "variable_stride": True, "dec_mask_noise": 0.01}
+# The released SAME-S (weights from load_pretrained). For an exact match, also set the optional
+# keys {"variable_stride": True, "dec_mask_noise": 0.01}
 BASELINE_CONFIG: Config = {
     "patch_size": 256,
     "stride": 16,
@@ -64,8 +59,7 @@ COMPRESSION = 32
 
 
 def latent_dim(config: Config) -> int:
-    """Latent size from the config's compression ratio (COMPRESSION if it has none), unless
-    the config sets the size directly (the baseline does)"""
+    """config["latent_dim"] if set (the baseline does), otherwise from the compression ratio"""
     if "latent_dim" in config:
         return config["latent_dim"]
     return 2 * config["patch_size"] * config["stride"] // config.get("compression", COMPRESSION)
@@ -108,9 +102,8 @@ def same_config(config: Config) -> dict:
 
 
 def val_score(parts: dict[str, float]) -> float:
-    """Validation score: the reconstruction loss without the complex distance term (cd).
-    cd is normalized by its own spread, so its value barely depends on the error size
-    (about 4 at both 40 dB and 0 dB SNR). It stays in the training loss. No KL term either"""
+    """Reconstruction loss without KL or the complex distance term (cd)
+    cd barely depends on the error size (about 4 at both 40 dB and 0 dB SNR), but is still used for training"""
     return sum(v for k, v in parts.items() if k != "cd")
 
 
@@ -174,16 +167,14 @@ def _highpass(x: torch.Tensor, sr: int, hz: float) -> torch.Tensor:
 
 
 def frame_depth(y: torch.Tensor, x: torch.Tensor, patch_size: int, sr: int, hp_hz: float = 2000.0) -> float:
-    """Frame artifact measure, in dB (0: as flat as the original)
+    """Frame artifact measure in dB, 0 means as flat as the original
+    y, x: [B, 2, T], starting on a patch boundary
 
-    The original has no reason to depend on the position within a patch, so any dependence of
-    the output on t mod P is an artifact of the patch structure. Per clip: the output's energy
-    above hp_hz, averaged at each position in the patch and normalised to mean 1. The result is
-    the std of that profile over the original's (whose profile is the noise floor of averaging
-    a finite clip), as a power ratio in dB, averaged over clips. Relative to the output's own
-    band level, so a dull output with a pulsing high band still scores high. y, x: [B, 2, T],
-    starting on a patch boundary. Released SAME-S: about 5.6 to 5.9 dB, our models trained from
-    scratch: 18 to 25 dB (NOTES.md)"""
+    Energy above hp_hz shouldn't depend on t mod P, so: per clip, average it at each position
+    in the patch, normalise to mean 1, and take the std. Report the ratio to the original's std
+    (its noise floor) in dB, averaged over clips. Normalised by the output's own band level, so a
+    dull output with a pulsing high band still scores high
+    Released SAME-S: ~5.6 to 5.9 dB, ours from scratch: 18 to 25 dB (NOTES.md)"""
     P = patch_size
     n = x.shape[-1] // P * P
 
@@ -225,29 +216,36 @@ class SameSTask(Task):
         checkpoint: str = "same-s",  # stable-audio-3 model id (or a dir with model_config.json + model.safetensors)
         clip_len: int = 24576,  # SAME-S training segment (0.56 s)
         batch_size: int = 4,
-        lr: float = 1e-4,  # 1e-3 diverges with the paper loss settings (NOTES.md)
-        warmup: int = 100,  # Linear lr warmup steps, then constant
+        lr: float = 1e-4,  # 1e-3 is unstable with the paper loss (NOTES.md)
+        warmup: int = 100,  # Linear warmup steps, then constant
         val_clips: int = 16,
         kl_weight: float = 0.01,  # Not given in the paper
         loss_fft_sizes: tuple[int, ...] = FFT_SIZES,  # The paper's: 32 to 2048
-        loss_overlap: float = 0.75,  # The paper's. 50% biases the loss toward frame centres
-        # Normalised waveform MSE, |y - x|^2 / |x|^2. Not in the paper: its loss alone leaves
-        # models stuck near silence, and this gets them out (NOTES.md, decoder bisection)
+        loss_overlap: float = 0.75,  # The paper's. 50% weights frame centres more (patch edge buzz)
+        # |y - x|^2 / |x|^2, not in the paper. Without it training gets stuck near silence (NOTES.md)
         wave_weight: float = 10.0,
         compile: bool = False,  # torch.compile the training forward pass (helps on MPS)
-        compressions: tuple[int, ...] = (8, 16, 32),  # Pin one to search a single level
-        # Patch 128 and 256 don't train within a short budget at stride 4 or more (NOTES.md)
-        patch_sizes: tuple[int, ...] = (64,),
-        strides: tuple[int, ...] = (2, 4, 8),  # Patch 64 at stride 16 doesn't train in 3000 steps either
-        widths: tuple[int, ...] = (128, 256, 512),  # 512 costs 2 to 3x more per step
-        # The paper's Stage 1 adversarial loss (same_adv.py), off when both weights are 0.
-        # Paper: adversarial weight 1, feature matching weight not given, discriminator
-        # betas (0.8, 0.99), lr not given
+        compressions: tuple[int, ...] = (8, 16, 32),  # Pass one value to search a single level
+        patch_sizes: tuple[int, ...] = (64,),  # 128 and 256 don't train in a short budget (NOTES.md)
+        strides: tuple[int, ...] = (2, 4, 8),  # 16 doesn't train in 3000 steps either
+        widths: tuple[int, ...] = (128, 256, 512),  # 512 is 2 to 3x slower per step
+        # Adversarial loss (same_adv.py), off if both weights are 0
+        # Paper: adv weight 1, betas (0.8, 0.99), no fm weight or lr given
         adv_weight: float = 0.0,
         fm_weight: float = 0.0,
         disc_lr: float = 1e-4,
         disc_betas: tuple[float, float] = (0.8, 0.99),
+        # train_eval steps = budget * (stride / 2) ** exponent. Larger strides learn slower per
+        # step, so a flat budget (0) favours small strides (NOTES.md)
+        budget_stride_exponent: float = 0.0,
+        # "search", or "auto" to shrink the space: dec_conv on whenever a conv exists (no
+        # difference in our runs), shift on whenever the chunk is even (as in SAME-S)
+        dec_conv_mode: str = "search",
+        shift_mode: str = "search",
     ) -> None:
+        self.dec_conv_mode = dec_conv_mode
+        self.shift_mode = shift_mode
+        self.budget_stride_exponent = budget_stride_exponent
         self.data_root = data_root
         self.checkpoint = checkpoint
         self.clip_len = clip_len
@@ -287,6 +285,10 @@ class SameSTask(Task):
         C = config["chunk_latents"]
         # stable-audio-3 shifts by half a chunk, which only lines up with whole latents for even C
         if config["shift"] and C % 2:
+            return False
+        if self.shift_mode == "auto" and config["shift"] != (C % 2 == 0):
+            return False
+        if self.dec_conv_mode == "auto" and config["dec_conv"] != (config["width"] != 2 * config["patch_size"]):
             return False
         # No conv exists in this case (see has_dec_conv), so it would duplicate dec_conv=False
         if config["dec_conv"] and not has_dec_conv(config):
@@ -377,7 +379,8 @@ class SameSTask(Task):
         y = self._stereo_apply(model, x)
         _, parts = loss_fn(y, x, return_parts=True)
         nmse = float(F.mse_loss(y, x) / x.pow(2).mean())
-        hf = float(_highpass(y, self.sample_rate, 2000.0).pow(2).mean() / _highpass(x, self.sample_rate, 2000.0).pow(2).mean())
+        hf_energy = lambda a: _highpass(a, self.sample_rate, 2000.0).pow(2).mean()
+        hf = float(hf_energy(y) / hf_energy(x))
         model.train(was_training)
         return {
             "loss": val_score(parts),
@@ -393,11 +396,10 @@ class SameSTask(Task):
     ) -> list[dict[str, float]]:
         """Train to max(budgets), validating after each budget in budgets
         Same as separate train_eval runs with the same seed, at the cost of the longest one
-        on_budget(step, model), if given, is called after each validation (e.g. to save)"""
+        on_budget(step, model) is called after each validation, e.g. to save a checkpoint"""
         gen = torch.Generator().manual_seed(seed)
         opt = torch.optim.AdamW(model.parameters(), lr=self.lr)
-        # Depends only on the step, not the total budget, so train_eval_multi still matches
-        # separate runs
+        # Only depends on the step (not the budget), so this still matches separate runs
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(self.warmup, 1)))
         loss_fn = self.recon_loss.to(device)
         disc = None
@@ -439,13 +441,13 @@ class SameSTask(Task):
                 opt.step()
                 sched.step()
                 step += 1
-            # Last step's values, only synced here, not every step
+            # Last step's values (only synced here, not every step)
             train_loss, train_recon, train_kl = (float(v.detach()) for v in (loss, recon, kl))
             train_seconds += time.time() - t0  # Includes the compile time, if compiling
             metrics = self.validate(model, device)
             metrics["train_loss"] = train_loss
             metrics["train_recon"] = train_recon
-            metrics["train_kl"] = train_kl  # Unweighted. Compare kl_weight * train_kl with train_recon
+            metrics["train_kl"] = train_kl  # Unweighted (scale by kl_weight to compare with train_recon)
             if disc is not None:
                 metrics["train_adv"], metrics["train_fm"], metrics["train_d"] = (float(v.detach()) for v in (adv, fm, d_l))
             metrics["budget"] = target
@@ -457,7 +459,8 @@ class SameSTask(Task):
         return out
 
     def train_eval(self, model, config, budget, seed, device):
-        return self.train_eval_multi(model, config, [budget], seed, device)[-1]
+        steps = round(budget * (config["stride"] / 2) ** self.budget_stride_exponent)
+        return self.train_eval_multi(model, config, [steps], seed, device)[-1]
 
     @staticmethod
     def _stereo_apply(model: nn.Module, x: torch.Tensor) -> torch.Tensor:

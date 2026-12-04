@@ -1,12 +1,10 @@
-"""Adversarial loss for SAME-S training: the SAME paper's Stage 1 discriminator set
+"""SAME paper's Stage 1 adversarial loss (Section 3.2.1)
 
-Paper (Sec. 3.2.1): the Encodec multi-scale STFT discriminator at FFT 128 to 2048, plus a
-PQMF subband view and a chroma view, 7 discriminators. Relativistic paired softplus loss
-(Eqs. 8, 9) and feature matching (Eq. 10). The paper gives no PQMF band count or filter, no
-chroma computation, and no layer sizes, so those are chosen here (see each class).
+7 discriminators: Encodec multi-scale STFT (FFT 128 to 2048), PQMF subbands, and chroma
+Relativistic paired softplus loss (Eqs. 8, 9) and feature matching (Eq. 10)
+Not in the paper, so chosen here: PQMF bands and filter, chroma computation, layer sizes
 
-Not used by the search: in our runs the adversarial terms didn't reduce the frame artifacts
-(NOTES.md). Kept for work on a demo model.
+Not used by the search, since it didn't reduce the frame artifacts (NOTES.md)
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ from torch.nn.utils.parametrizations import weight_norm
 
 
 class _ConvStack(nn.Module):
-    """Weight-normed 2D convs, dilated in time, with leaky ReLU. Returns (logits, features)"""
+    """Weight-normed 2D convs (dilated in time) + leaky ReLU. Returns (logits, features)"""
 
     def __init__(self, in_channels: int, channels: int = 32) -> None:
         super().__init__()
@@ -43,7 +41,7 @@ class _ConvStack(nn.Module):
 
 
 class STFTDiscriminator(nn.Module):
-    """Encodec style: real and imaginary STFT of both channels as a 4 channel image"""
+    """Encodec style: real/imag STFT of both channels as a 4 channel image"""
 
     def __init__(self, n_fft: int, channels: int = 32) -> None:
         super().__init__()
@@ -59,9 +57,8 @@ class STFTDiscriminator(nn.Module):
 
 
 def pqmf_filters(bands: int, taps_per_band: int = 8, beta: float = 9.0) -> torch.Tensor:
-    """Cosine-modulated pseudo-QMF analysis filters [bands, 1, L], the usual design (as in RAVE
-    and HILCodec): a Kaiser window lowpass prototype with cutoff pi / (2 bands), modulated to
-    each band"""
+    """Cosine-modulated PQMF analysis filters [bands, 1, L], as in RAVE
+    Kaiser window lowpass prototype (cutoff pi / (2 bands)), modulated to each band"""
     L = bands * taps_per_band
     n = torch.arange(L, dtype=torch.float64) - (L - 1) / 2
     fc = 1.0 / (2 * bands)
@@ -72,7 +69,7 @@ def pqmf_filters(bands: int, taps_per_band: int = 8, beta: float = 9.0) -> torch
 
 
 class PQMFDiscriminator(nn.Module):
-    """2D convs over the (subband, time) plane of a 16 band PQMF analysis"""
+    """2D convs over (subband, time) of a 16 band PQMF analysis"""
 
     def __init__(self, bands: int = 16, channels: int = 32) -> None:
         super().__init__()
@@ -88,9 +85,8 @@ class PQMFDiscriminator(nn.Module):
 
 
 class ChromaDiscriminator(nn.Module):
-    """48-bin chromagram (4 bins per semitone): STFT magnitude mapped to pitch class bins with a
-    Gaussian weight in pitch (bins above 40 Hz), log compressed, then 2D convs with circular
-    padding along the pitch class axis"""
+    """2D convs over a 48 bin chromagram (4 bins per semitone), circular padding in pitch
+    Chroma: STFT magnitude above 40 Hz, Gaussian weighted into pitch classes, log compressed"""
 
     def __init__(self, sample_rate: int, n_fft: int = 4096, bins: int = 48, channels: int = 32) -> None:
         super().__init__()
@@ -123,7 +119,7 @@ class ChromaDiscriminator(nn.Module):
 
 
 class PaperDiscriminator(nn.Module):
-    """The paper's Stage 1 set: STFT at FFT 2048 to 128, PQMF, chroma (7 discriminators)"""
+    """All 7: STFT (FFT 2048 to 128), PQMF, chroma"""
 
     def __init__(self, sample_rate: int, channels: int = 32) -> None:
         super().__init__()
@@ -135,15 +131,15 @@ class PaperDiscriminator(nn.Module):
 
 
 def d_loss(disc: PaperDiscriminator, y: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-    """Discriminator loss (Eq. 8), log(1 + exp(-(D(x) - D(y)))), with y detached"""
+    """Eq. 8: log(1 + exp(-(D(x) - D(y)))), y detached"""
     loss = sum(F.softplus(-(lr - lf)).mean() for (lr, _), (lf, _) in zip(disc(x), disc(y.detach())))
     return loss / len(disc.discs)
 
 
 def g_losses(disc: PaperDiscriminator, y: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """(adversarial, feature matching) for the generator. Adversarial is Eq. 9,
-    log(1 + exp(D(x) - D(y))), with D(x) detached. Feature matching is Eq. 10, with each layer's
-    L1 normalised by the mean size of its real features"""
+    """Generator (adversarial, feature matching) losses
+    Adversarial: Eq. 9, log(1 + exp(D(x) - D(y))), D(x) detached
+    Feature matching: Eq. 10, each layer's L1 normalised by its mean real feature size"""
     with torch.no_grad():
         real = disc(x)
     adv = fm = 0.0

@@ -6,18 +6,16 @@ Per STFT resolution (Eq. 2, unweighted sum over 7 resolutions):
  - phase aware loss: instantaneous frequency + group delay + complex distance (Eqs. 5 to 7)
 K-weighting pre-emphasis before the STFT, and the loss is computed on both left/right and mid/side
 
-The defaults follow the paper (7 resolutions, 75% overlap), and the SAME-S task uses them.
-Every term is invariant to the overall size of the error (contrast and log magnitude are
-normalised by the signal, IF and GD compare neighbouring phase differences, cd is normalised
-by the residual's own spread), so on its own this loss traps training from scratch. The
-SAME-S task adds a waveform MSE for that reason (NOTES.md, decoder bisection).
+The defaults follow the paper (7 resolutions, 75% overlap)
+Every term is invariant to the overall error size, so this loss alone gets stuck when training
+from scratch. The SAME-S task adds a waveform MSE to fix that (NOTES.md, decoder bisection)
 
 The phase terms use Re(U_X conj(U_Y)) = Re(Q_cur conj(Q_prev)) with Q = (X / |X|) conj(Y / |Y|),
 which matches Eqs. 5 and 6 up to where the epsilon goes, and needs one complex product.
 
 Not in the paper, so chosen here: Hann window, the epsilon values, and the exact K-weighting implementation (BS.1770 filters, applied as a
 truncated FIR with FFT convolution so it runs the same on every device).
-Also not included: the adversarial, distillation, semantic, and contrastive losses
+Not included: the distillation, semantic, and contrastive losses (adversarial is in same_adv.py)
 """
 
 from __future__ import annotations
