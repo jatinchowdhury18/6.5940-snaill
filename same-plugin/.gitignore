@@ -1,0 +1,24 @@
+# build artifacts
+build*/
+bin/
+.build/
+
+# IDE settings
+.vscode/
+.idea/
+.zed/
+.focus-config
+*.raddbg_project
+
+.DS_Store
+__pycache__
+
+*.log
+*.raw
+*.bin
+*.wav
+
+*.exe
+*.exe.dSYM
+
+scratch/
