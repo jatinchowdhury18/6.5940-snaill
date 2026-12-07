@@ -15,8 +15,11 @@ Search space: patch size, stride, chunk size (in latents), midpoint shift, decod
 depth, width, compression (latent size follows from it, SAME-S is 32x)
 The latency bound comes from receptive_field(), which follows the chunk structure exactly
 
-Training: SAME reconstruction loss (same_loss.py) + normalised waveform MSE + softnorm
-regulariser, optionally + the Stage 1 adversarial loss (same_adv.py)
+Training: SAME reconstruction loss (same_loss.py) + normalised waveform MSE on pre-emphasised
+signals + softnorm regulariser, then optionally a decoder-only stage with the Stage 1 adversarial
+loss (same_adv.py). tools/train_same.py runs both stages
+Not the released structure: a strided linear shortcut in the encoder (enc_shortcut) and no latent
+noise in training (latent_noise)
 Data: random clips from tools/make_dataset.py (data_root), or synthetic noise and sines without one
 Validation also reports frame_depth_db (see frame_depth())
 """
@@ -160,6 +163,66 @@ def receptive_field(config: Config) -> tuple[int, int]:
     return past, future
 
 
+def add_enc_shortcut(model: nn.Module) -> None:
+    """Strided linear map (kernel S, stride S) from each encoder block's input patches to its output latents
+
+    Without it, larger strides don't train from scratch (stuck at 0 dB NMSE at S = 16): at init every
+    latent is an input-independent constant (the query token is about 1e-5 and the transformer branches
+    start at zero), and the first updates make it a near-uniform sum of its S patches, which can't tell
+    their order apart. Pointwise per latent, so no change in latency"""
+    from stable_audio_3.models.autoencoders import TransformerResamplingBlock
+
+    for block in model.encoder.modules():
+        if not isinstance(block, TransformerResamplingBlock):
+            continue
+        S = block.stride
+        block.shortcut = nn.Conv1d(block.in_channels, block.out_channels, kernel_size=S, stride=S)
+
+        def hook(m: nn.Module, args: tuple, y: torch.Tensor, S: int = S) -> torch.Tensor:
+            x = args[0]
+            s = m.shortcut(F.pad(x, (0, (-x.shape[-1]) % S)))
+            L = y.shape[-1]
+            return y + (s[..., :L] if s.shape[-1] >= L else F.pad(s, (0, L - s.shape[-1])))
+
+        block.register_forward_hook(hook)
+
+
+def make_chirps(n: int, T: int, gen: torch.Generator, sr: int) -> torch.Tensor:
+    """[n, 2, T] linear chirps (SAME paper Stage 3, SAME-L's num_synthetic_chirps), same in both channels
+    100 Hz to 22 kHz, 2 to 6.5 octaves over the clip, up or down, -24 to -6 dBFS peak"""
+    t = torch.arange(T) / sr
+    octs = torch.empty(n).uniform_(2.0, 6.5, generator=gen)
+    l100 = math.log(100.0)
+    lo = torch.exp(l100 + torch.rand(n, generator=gen) * (torch.log(22000.0 / 2**octs) - l100))
+    hi = lo * 2**octs
+    up = torch.rand(n, generator=gen) < 0.5
+    f0, f1 = torch.where(up, lo, hi), torch.where(up, hi, lo)
+    ph0 = torch.rand(n, generator=gen) * 2 * math.pi
+    amp = 10 ** (torch.empty(n).uniform_(-24.0, -6.0, generator=gen) / 20)
+    phase = 2 * math.pi * (f0[:, None] * t + (f1 - f0)[:, None] * t**2 / (2 * T / sr)) + ph0[:, None]
+    return (amp[:, None] * torch.sin(phase))[:, None].repeat(1, 2, 1)
+
+
+def logmag_loss(y: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """L1 between log STFT magnitudes of L, R, mid and side, at the paper's FFT sizes (hop n / 4)"""
+    def lr_ms(a: torch.Tensor) -> torch.Tensor:
+        l, r = a[:, 0], a[:, 1]
+        return torch.stack([l, r, (l + r) / 2, (l - r) / 2], 1).flatten(0, 1)
+
+    y, x = lr_ms(y), lr_ms(x)
+    total = y.new_zeros(())
+    for n in FFT_SIZES:
+        w = torch.hann_window(n, device=y.device)
+        mag = lambda a: torch.stft(a, n, n // 4, window=w, return_complex=True).abs() + 2.5e-4 * n
+        total = total + (mag(y).log() - mag(x).log()).abs().mean()
+    return total
+
+
+def preemph(x: torch.Tensor, a: float) -> torch.Tensor:
+    """x[n] - a x[n-1] (a = 0: unchanged)"""
+    return x[..., 1:] - a * x[..., :-1] if a > 0 else x
+
+
 def _highpass(x: torch.Tensor, sr: int, hz: float) -> torch.Tensor:
     X = torch.fft.rfft(x)
     X[..., : int(hz * x.shape[-1] / sr)] = 0
@@ -223,11 +286,17 @@ class SameSTask(Task):
         loss_fft_sizes: tuple[int, ...] = FFT_SIZES,  # The paper's: 32 to 2048
         loss_overlap: float = 0.75,  # The paper's. 50% weights frame centres more (patch edge buzz)
         # |y - x|^2 / |x|^2, not in the paper. Without it training gets stuck near silence (NOTES.md)
-        wave_weight: float = 10.0,
+        wave_weight: float = 30.0,
+        # On y[n] - a y[n-1] (0: plain). Plain MSE is mostly low band, so the latents keep almost no
+        # high band. 0.95 at weight 30 gets it in (10 and 3 much less)
+        wave_preemph: float = 0.95,
+        enc_shortcut: bool = True,  # add_enc_shortcut()
+        # The released SAME-S trains with bottleneck noise (for its generative model). We only compress
+        latent_noise: bool = False,
         compile: bool = False,  # torch.compile the training forward pass (helps on MPS)
         compressions: tuple[int, ...] = (8, 16, 32),  # Pass one value to search a single level
-        patch_sizes: tuple[int, ...] = (64,),  # 128 and 256 don't train in a short budget (NOTES.md)
-        strides: tuple[int, ...] = (2, 4, 8),  # 16 doesn't train in 3000 steps either
+        patch_sizes: tuple[int, ...] = (64, 128, 256),
+        strides: tuple[int, ...] = (2, 4, 8, 16, 32),  # 16 and up need enc_shortcut
         widths: tuple[int, ...] = (128, 256, 512),  # 512 is 2 to 3x slower per step
         # Adversarial loss (same_adv.py), off if both weights are 0
         # Paper: adv weight 1, betas (0.8, 0.99), no fm weight or lr given
@@ -235,6 +304,10 @@ class SameSTask(Task):
         fm_weight: float = 0.0,
         disc_lr: float = 1e-4,
         disc_betas: tuple[float, float] = (0.8, 0.99),
+        # Decoder-only stage (tools/train_same.py): the encoder and bottleneck don't train
+        freeze_encoder: bool = False,
+        logmag_weight: float = 0.0,  # logmag_loss()
+        chirps: int = 0,  # Synthetic chirps added to every batch (make_chirps())
         # train_eval steps = budget * (stride / 2) ** exponent. Larger strides learn slower per
         # step, so a flat budget (0) favours small strides (NOTES.md)
         budget_stride_exponent: float = 0.0,
@@ -255,6 +328,12 @@ class SameSTask(Task):
         self.val_clips = val_clips
         self.kl_weight = kl_weight
         self.wave_weight = wave_weight
+        self.wave_preemph = wave_preemph
+        self.enc_shortcut = enc_shortcut
+        self.latent_noise = latent_noise
+        self.freeze_encoder = freeze_encoder
+        self.logmag_weight = logmag_weight
+        self.chirps = chirps
         self.compile = compile
         self.adv_weight = adv_weight
         self.fm_weight = fm_weight
@@ -300,6 +379,9 @@ class SameSTask(Task):
         from stable_audio_3.factory import create_autoencoder_from_config
         model = create_autoencoder_from_config(same_config(config), self.sample_rate)
         model.pretransform.enable_grad = True
+        model.bottleneck.noise_regularize = self.latent_noise
+        if self.enc_shortcut:
+            add_enc_shortcut(model)
         return model
 
     def load_pretrained(self, device: str = "cpu") -> nn.Module:
@@ -398,7 +480,11 @@ class SameSTask(Task):
         Same as separate train_eval runs with the same seed, at the cost of the longest one
         on_budget(step, model) is called after each validation, e.g. to save a checkpoint"""
         gen = torch.Generator().manual_seed(seed)
-        opt = torch.optim.AdamW(model.parameters(), lr=self.lr)
+        if self.freeze_encoder:
+            for n, p in model.named_parameters():
+                p.requires_grad_(n.startswith("decoder."))
+        params = [p for p in model.parameters() if p.requires_grad]
+        opt = torch.optim.AdamW(params, lr=self.lr)
         # Only depends on the step (not the budget), so this still matches separate runs
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(self.warmup, 1)))
         loss_fn = self.recon_loss.to(device)
@@ -410,7 +496,8 @@ class SameSTask(Task):
         adv = fm = d_l = torch.zeros(())
 
         def forward(x: torch.Tensor):
-            z, info = model.encode(x, return_info=True)
+            with torch.set_grad_enabled(not self.freeze_encoder):
+                z, info = model.encode(x, return_info=True)
             return model.decode(z)[..., : x.shape[-1]], info["softnorm_loss"]
 
         fwd = torch.compile(forward) if self.compile else forward
@@ -422,12 +509,18 @@ class SameSTask(Task):
         for target in sorted(set(budgets)):
             t0 = time.time()
             while step < target:
-                x = self._train_batch(gen).to(device)
+                x = self._train_batch(gen)
+                if self.chirps > 0:
+                    x = torch.cat([x, make_chirps(self.chirps, x.shape[-1], gen, self.sample_rate)])
+                x = x.to(device)
                 y, kl = fwd(x)
                 recon, _ = loss_fn(y, x)
                 loss = recon + self.kl_weight * kl
                 if self.wave_weight > 0:
-                    loss = loss + self.wave_weight * (y - x).pow(2).mean() / x.pow(2).mean().clamp(min=1e-8)
+                    yp, xp = preemph(y, self.wave_preemph), preemph(x, self.wave_preemph)
+                    loss = loss + self.wave_weight * (yp - xp).pow(2).mean() / xp.pow(2).mean().clamp(min=1e-8)
+                if self.logmag_weight > 0:
+                    loss = loss + self.logmag_weight * logmag_loss(y, x)
                 if disc is not None:
                     opt_d.zero_grad()
                     d_l = d_loss(disc, y, x)
@@ -437,7 +530,7 @@ class SameSTask(Task):
                     loss = loss + self.adv_weight * adv + self.fm_weight * fm
                 opt.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                nn.utils.clip_grad_norm_(params, 1.0)
                 opt.step()
                 sched.step()
                 step += 1

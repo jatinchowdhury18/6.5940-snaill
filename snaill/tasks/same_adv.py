@@ -4,7 +4,8 @@
 Relativistic paired softplus loss (Eqs. 8, 9) and feature matching (Eq. 10)
 Not in the paper, so chosen here: PQMF bands and filter, chroma computation, layer sizes
 
-Not used by the search, since it didn't reduce the frame artifacts (NOTES.md)
+Used in the decoder-only stage after reconstruction training (tools/train_same.py). Joint from the
+start it didn't reduce the frame artifacts (NOTES.md)
 """
 
 from __future__ import annotations
