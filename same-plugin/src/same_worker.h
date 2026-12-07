@@ -35,6 +35,9 @@ struct Same_Worker : juce::Thread
     // (test/worker_test.cpp, and --direct --gap-ms 80 [--spin]).
     static constexpr bool spin_between_blocks = true;
 
+    // We assume the host block size is always a power of 2 (seems to be true for Bitwig)
+    static constexpr bool assume_constant_host_blocks = true;
+
     // The time the worker gets to process each block (the slowest block above, plus some margin)
     static constexpr double compute_headroom_ms = spin_between_blocks ? 35.0 : 50.0;
 
@@ -49,7 +52,8 @@ struct Same_Worker : juce::Thread
         const auto& config = stream->config;
         const auto block_samples = config.block_samples;
 
-        extra_latency_samples = max_block_size + (int) std::ceil (compute_headroom_ms * 0.001 * sample_rate);
+        const auto blocks_line_up = assume_constant_host_blocks && block_samples % max_block_size == 0;
+        extra_latency_samples = (blocks_line_up ? 0 : max_block_size) + (int) std::ceil (compute_headroom_ms * 0.001 * sample_rate);
         const auto fifo_size = 2 * (block_samples + extra_latency_samples + max_block_size) + 1;
         in_fifo.setTotalSize (fifo_size);
         out_fifo.setTotalSize (fifo_size);
@@ -75,6 +79,9 @@ struct Same_Worker : juce::Thread
         out_data.clear();
         output_debt = 0;
         samples_pushed = 0;
+        min_call_samples = std::numeric_limits<int>::max();
+        max_call_samples = 0;
+        misaligned_blocks = 0;
         while (blocks_ready.try_acquire()) {}
 
         // the silence at the start of the output (see above)
@@ -106,6 +113,8 @@ struct Same_Worker : juce::Thread
         const auto num_samples = buffer.getNumSamples();
         const auto num_buffer_channels = buffer.getNumChannels();
         const auto num_model_channels = stream->config.n_channels;
+        min_call_samples.store (juce::jmin (min_call_samples.load (std::memory_order_relaxed), num_samples), std::memory_order_relaxed);
+        max_call_samples.store (juce::jmax (max_call_samples.load (std::memory_order_relaxed), num_samples), std::memory_order_relaxed);
 
         {
             // (This only overflows if the worker has stalled for a while)
@@ -127,6 +136,8 @@ struct Same_Worker : juce::Thread
         samples_pushed += num_samples;
         if (samples_pushed / block_samples != blocks_before)
         {
+            if (samples_pushed % block_samples != 0)
+                misaligned_blocks.fetch_add (1, std::memory_order_relaxed); // (completed before the end of this call)
             block_ready_ticks.store (std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
             blocks_ready.release();
         }
@@ -236,6 +247,9 @@ struct Same_Worker : juce::Thread
     std::atomic<int> underruns {};
     std::atomic<int> overruns {};
     std::atomic<int> failures {};
+    std::atomic<int> misaligned_blocks {}; // blocks that didn't end at the end of a call (see assume_constant_host_blocks)
+    std::atomic<int> min_call_samples {}; // the smallest and largest process() calls
+    std::atomic<int> max_call_samples {};
     std::atomic<float> max_block_ms {}; // the longest from a block being handed over to its output being ready
     std::atomic<steady_ticks> block_ready_ticks {}; // when the audio thread last handed over a block
 };

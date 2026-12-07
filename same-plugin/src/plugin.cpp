@@ -98,6 +98,8 @@ struct Plugin : chowdsp::PluginBase<State>
                + ", latency " + juce::String (1000.0 * getLatencySamples() / getSampleRate(), 1) + " ms"
                + ", slowest block " + juce::String (worker.max_block_ms.load(), 1) + " ms"
                + ", underruns " + juce::String (worker.underruns.load())
+               + "\nhost blocks " + juce::String (worker.min_call_samples.load()) + " to " + juce::String (worker.max_call_samples.load())
+               + ", misaligned blocks " + juce::String (worker.misaligned_blocks.load())
                + ", failures " + juce::String (worker.failures.load());
     }
 

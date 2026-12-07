@@ -1,7 +1,7 @@
 // Streams a clip through Same_Worker the way a host would (callbacks paced in real time), and
 // compares the output with a whole-clip render, shifted by the latency that the plugin reports.
 //
-// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--cpu] [--amount X] [--dump out.f32]
+// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--amount X] [--dump out.f32]
 //                         [--direct [--gap-ms MS [--spin]]]
 // The reference is the engine's encode and decode of the whole input (the export's examples/clipN_engine.wav).
 // Since it's a 16-bit WAV, the SNR tops out in the 40s of dB (46.6 dB for clip0, the same as the
@@ -34,7 +34,7 @@ int main (int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--cpu] [--amount X] [--dump out.f32] [--direct [--gap-ms MS [--spin]]]\n", argv[0]);
+        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--amount X] [--dump out.f32] [--direct [--gap-ms MS [--spin]]]\n", argv[0]);
         return 1;
     }
 
@@ -45,6 +45,7 @@ int main (int argc, char** argv)
     double gap_ms = 0.0;
     bool spin = false;
     float amount = 0.0f;
+    int misalign = 0;
     for (int i = 4; i < argc; ++i)
     {
         if (std::strcmp (argv[i], "--block") == 0 && i + 1 < argc)
@@ -57,6 +58,8 @@ int main (int argc, char** argv)
             gap_ms = std::atof (argv[++i]);
         else if (std::strcmp (argv[i], "--spin") == 0)
             spin = true;
+        else if (std::strcmp (argv[i], "--misalign") == 0 && i + 1 < argc)
+            misalign = std::atoi (argv[++i]); // the first callback is this many samples short, like a host sending one odd block
         else if (std::strcmp (argv[i], "--amount") == 0 && i + 1 < argc)
             amount = (float) std::atof (argv[++i]); // the knob, for the latent edit
         else if (std::strcmp (argv[i], "--dump") == 0 && i + 1 < argc)
@@ -136,9 +139,9 @@ int main (int argc, char** argv)
     juce::AudioBuffer<float> io { input.getNumChannels(), block_size };
     const auto block_duration = std::chrono::duration<double> (block_size / sample_rate);
     auto next_callback = std::chrono::steady_clock::now();
-    for (int start = 0; start < num_samples; start += block_size)
+    for (int start = 0; start < num_samples;)
     {
-        const auto n = juce::jmin (block_size, num_samples - start);
+        const auto n = juce::jmin (start == 0 ? block_size - misalign : block_size, num_samples - start);
         io.setSize (io.getNumChannels(), n, false, false, true);
         io.clear();
         for (int ch = 0; ch < io.getNumChannels(); ++ch)
@@ -151,6 +154,7 @@ int main (int argc, char** argv)
 
         for (int ch = 0; ch < io.getNumChannels(); ++ch)
             output.copyFrom (ch, start, io, ch, 0, n);
+        start += n;
     }
     worker.stop();
 
@@ -176,7 +180,7 @@ int main (int argc, char** argv)
     }
 
     std::printf ("SNR against the whole-clip render: %.1f dB\n", 10.0 * std::log10 (signal / error));
-    std::printf ("underruns %d, overruns %d, failures %d, longest block %.1f ms\n", worker.underruns.load(), worker.overruns.load(), worker.failures.load(), (double) worker.max_block_ms.load());
+    std::printf ("underruns %d, overruns %d, failures %d, longest block %.1f ms, misaligned blocks %d\n", worker.underruns.load(), worker.overruns.load(), worker.failures.load(), (double) worker.max_block_ms.load(), worker.misaligned_blocks.load());
     same_stream_free (stream);
     return 0;
 }

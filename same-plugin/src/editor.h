@@ -6,7 +6,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
 
     static constexpr int default_width = 500;
     static constexpr int default_height = 200;
-    static constexpr int status_height = 30;
+    static constexpr int status_height = 45;
 
     chowdsp::ParametersView params_view;
     juce::Label status;
