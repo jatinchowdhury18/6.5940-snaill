@@ -2,6 +2,8 @@
 
 C++ inference engine for the SAME auto-encoder.
 
+Models trained with snaill also have an encoder shortcut: a strided linear map (kernel = stride) from each latent's input patches straight to that latent, added to the encoder block's output. Without it, encoders with larger strides don't train from scratch, since every latent starts as an input-independent constant. It's loaded only if the GGUF has the `shortcut` tensors, so the released SAME models still work.
+
 ## Build
 
 ```sh

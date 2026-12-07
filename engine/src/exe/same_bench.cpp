@@ -2,8 +2,11 @@
 // encoder (audio -> latents).
 //
 // Usage: same_bench <model.gguf> [--module decoder|encoder] [--latents N] [--runs N] [--threads N]
-//                   [--gpu] [--f16] [--weight-type TYPE] [--profile]
+//                   [--gpu] [--f16] [--weight-type TYPE] [--profile] [--input PATH] [--output PATH]
 // --weight-type converts the matmul weights to any ggml type (e.g. q8_0, q4_0), like --f16.
+// --input reads the input (audio [channels, samples] or latents [latent_dim, latents]) from a raw
+// f32 file instead of using random values, and --output writes the output the same way, for checks
+// against the reference.
 //
 // --profile syncs after every node (except the ones that don't compute anything, like views)
 // and prints the time per op type. On GPU, every sync costs ~0.25 ms and the GPU never gets
@@ -96,7 +99,7 @@ int main (int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::fprintf (stderr, "Usage: %s <model.gguf> [--module decoder|encoder] [--latents N] [--runs N] [--threads N] [--gpu] [--f16] [--weight-type TYPE] [--profile]\n", argv[0]);
+        std::fprintf (stderr, "Usage: %s <model.gguf> [--module decoder|encoder] [--latents N] [--runs N] [--threads N] [--gpu] [--f16] [--weight-type TYPE] [--profile] [--input PATH] [--output PATH]\n", argv[0]);
         return 1;
     }
 
@@ -106,6 +109,8 @@ int main (int argc, char** argv)
     Model_Load_Options options {};
     options.n_threads = (int32_t) std::min (std::thread::hardware_concurrency(), 8u);
     bool profile = false;
+    const char* input_path = nullptr;
+    const char* output_path = nullptr;
     std::string_view module = "decoder";
     for (int i = 2; i < argc; ++i)
     {
@@ -130,6 +135,10 @@ int main (int argc, char** argv)
             module = argv[++i];
         else if (std::strcmp (argv[i], "--profile") == 0)
             profile = true;
+        else if (std::strcmp (argv[i], "--input") == 0 && i + 1 < argc)
+            input_path = argv[++i];
+        else if (std::strcmp (argv[i], "--output") == 0 && i + 1 < argc)
+            output_path = argv[++i];
     }
     Arena arena { 1 << 26 };
     Model model {};
@@ -184,6 +193,19 @@ int main (int argc, char** argv)
     auto input_data = arena.make_initialized_span<std::span<float>> (8);
     for (int i = 0; i < n_inputs; ++i)
         input_data[(size_t) i] = random_data (ggml_nelements (inputs[(size_t) i]));
+    if (input_path != nullptr)
+    {
+        auto* file = std::fopen (input_path, "rb");
+        const auto n = input_data[0].size();
+        const bool ok = file != nullptr && std::fread (input_data[0].data(), sizeof (float), n, file) == n;
+        if (file != nullptr)
+            std::fclose (file);
+        if (! ok)
+        {
+            std::fprintf (stderr, "Couldn't read %zu floats from %s\n", n, input_path);
+            return 1;
+        }
+    }
     auto set_inputs = [&]
     {
         for (int i = 0; i < n_inputs; ++i)
@@ -211,6 +233,19 @@ int main (int argc, char** argv)
 
     const auto mean_s = total_s / n_runs;
     std::printf ("%.*s: mean %.1f ms, min %.1f ms, %.1fx real-time\n", (int) module.size(), module.data(), mean_s * 1e3, min_s * 1e3, audio_seconds / mean_s);
+
+    if (output_path != nullptr)
+    {
+        auto data = arena.make_span<float> (ggml_nelements (output));
+        ggml_backend_tensor_get (output, data.data(), 0, ggml_nbytes (output));
+        auto* file = std::fopen (output_path, "wb");
+        if (file == nullptr || std::fwrite (data.data(), sizeof (float), data.size(), file) != data.size())
+        {
+            std::fprintf (stderr, "Couldn't write %s\n", output_path);
+            return 1;
+        }
+        std::fclose (file);
+    }
 
     if (profile)
     {

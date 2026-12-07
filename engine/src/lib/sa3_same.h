@@ -89,6 +89,10 @@ struct Same_Resampling_Block
     ggml_tensor* new_tokens {}; // [dim, 1] (variable_stride) or [dim, output_seg_size]
     ggml_tensor* mapping_w {}; // Conv1d [kernel, in_channels, out_channels], or nullptr if they're equal
     ggml_tensor* mapping_b {};
+    // Encoder only, from snaill (SameSTask enc_shortcut): Conv1d [stride, in_channels, out_channels]
+    // with kernel = stride, from the block input to its output. nullptr in the released models
+    ggml_tensor* shortcut_w {};
+    ggml_tensor* shortcut_b {};
 };
 
 struct Same_Encoder

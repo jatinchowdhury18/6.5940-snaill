@@ -483,6 +483,9 @@ class SameSTask(Task):
         if self.freeze_encoder:
             for n, p in model.named_parameters():
                 p.requires_grad_(n.startswith("decoder."))
+            # Its running_std (latent scale) would keep updating in training mode. Cancels out
+            # between encode and decode, but the latents' scale should stay as in stage 1
+            model.bottleneck.freeze = True
         params = [p for p in model.parameters() if p.requires_grad]
         opt = torch.optim.AdamW(params, lr=self.lr)
         # Only depends on the step (not the budget), so this still matches separate runs

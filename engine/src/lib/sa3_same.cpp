@@ -110,6 +110,11 @@ bool load_resampling_block (Same_Resampling_Block& block,
     // The mapping is an Identity when the channel count doesn't change
     block.mapping_w = loader.find ("mapping.weight");
     block.mapping_b = loader.find ("mapping.bias");
+    if (encoder)
+    {
+        block.shortcut_w = loader.find ("shortcut.weight");
+        block.shortcut_b = loader.find ("shortcut.bias");
+    }
 
     return loader.success;
 }
@@ -351,8 +356,38 @@ ggml_tensor* build_same_decoder (ggml_context* ctx, const Model& model, const Sa
     return x;
 }
 
+namespace
+{
+// x: ne = [L, in_channels] -> ne = [n_out, out_channels]. Latent l is the shortcut conv over input
+// patches [l * stride, (l + 1) * stride), the input zero-padded to whole strides. Latents past the
+// input's end are zero (not the bias), like snaill's hook
+ggml_tensor* build_encoder_shortcut (ggml_context* ctx, const Same_Resampling_Block& block, ggml_tensor* x, int64_t n_out)
+{
+    const auto stride = (int64_t) block.stride;
+    const auto pad = (stride - x->ne[0] % stride) % stride;
+    if (pad > 0)
+        x = ggml_pad (ctx, x, (int) pad, 0, 0, 0);
+    const auto in_channels = x->ne[1];
+    const auto n = x->ne[0] / stride;
+    GGML_ASSERT (n <= n_out);
+
+    // [L, in] -> [stride, n, in] -> [stride, in, n] -> [stride * in, n], the conv weight's order
+    auto* cols = ggml_reshape_3d (ctx, x, stride, n, in_channels);
+    cols = ggml_reshape_2d (ctx, ggml_cont (ctx, ggml_permute (ctx, cols, 0, 2, 1, 3)), stride * in_channels, n);
+    const auto* w = block.shortcut_w;
+    auto* y = ggml_mul_mat (ctx, ggml_reshape_2d (ctx, block.shortcut_w, w->ne[0] * w->ne[1], w->ne[2]), cols); // [out, n]
+    y = ggml_add (ctx, y, block.shortcut_b);
+    y = ggml_cont (ctx, ggml_transpose (ctx, y)); // [n, out]
+    if (n < n_out)
+        y = ggml_pad (ctx, y, (int) (n_out - n), 0, 0, 0);
+    return y;
+}
+} // namespace
+
 ggml_tensor* build_encoder_resampling_block (ggml_context* ctx, const Model& model, const Same_Resampling_Block& block, ggml_tensor* x)
 {
+    auto* input = x;
+
     // Zero-pad to a whole number of chunks (or strides) before the mapping, like the
     // reference, so the padding goes through the mapping's bias.
     const auto pad_modulo = get_pad_modulo (block);
@@ -364,7 +399,10 @@ ggml_tensor* build_encoder_resampling_block (ggml_context* ctx, const Model& mod
 
     x = ggml_cont (ctx, ggml_transpose (ctx, x)); // [L, dim] -> [dim, L]
     x = build_resampling_tokens (ctx, block, x);
-    return build_resampling_transformers (ctx, model, block, x);
+    x = build_resampling_transformers (ctx, model, block, x);
+    if (block.shortcut_w != nullptr)
+        x = ggml_add (ctx, x, build_encoder_shortcut (ctx, block, input, x->ne[0]));
+    return x;
 }
 
 ggml_tensor* build_encoder_latent_proj (ggml_context* ctx, const Same_Encoder& encoder, ggml_tensor* x)
