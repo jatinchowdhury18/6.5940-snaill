@@ -38,17 +38,17 @@ struct Same_Worker : juce::Thread
     // We assume the host block size is always a power of 2 (seems to be true for Bitwig)
     static constexpr bool assume_constant_host_blocks = true;
 
-    // The time the worker gets to process each block (the slowest block above, plus some margin)
-    static constexpr double compute_headroom_ms = spin_between_blocks ? 35.0 : 50.0;
-
     Same_Worker() : juce::Thread { "SAME worker" } {}
     ~Same_Worker() override { stop(); }
 
-    // Not real-time safe. Call while the worker is stopped.
-    void prepare (Same_Stream& new_stream, double sample_rate, int max_block_size)
+    // Not real-time safe. Call while the worker is stopped, and the audio thread isn't in process().
+    // compute_headroom_ms is the time the worker gets to process each block (the slowest block for
+    // this model and backend, plus some margin).
+    void prepare (Same_Stream& new_stream, double sample_rate, int max_block_size, double compute_headroom_ms)
     {
         jassert (! isThreadRunning());
         stream = &new_stream;
+        headroom_ms = compute_headroom_ms;
         const auto& config = stream->config;
         const auto block_samples = config.block_samples;
 
@@ -67,7 +67,7 @@ struct Same_Worker : juce::Thread
         reset();
     }
 
-    // Not real-time safe. Call while the worker is stopped.
+    // Not real-time safe. Call while the worker is stopped, and the audio thread isn't in process().
     void reset()
     {
         jassert (! isThreadRunning());
@@ -82,6 +82,10 @@ struct Same_Worker : juce::Thread
         min_call_samples = std::numeric_limits<int>::max();
         max_call_samples = 0;
         misaligned_blocks = 0;
+        underruns = 0;
+        overruns = 0;
+        failures = 0;
+        max_block_ms = 0.0f;
         while (blocks_ready.try_acquire()) {}
 
         // the silence at the start of the output (see above)
@@ -91,7 +95,7 @@ struct Same_Worker : juce::Thread
 
     void start()
     {
-        startRealtimeThread (juce::Thread::RealtimeOptions {}.withProcessingTimeMs (compute_headroom_ms));
+        startRealtimeThread (juce::Thread::RealtimeOptions {}.withProcessingTimeMs (headroom_ms));
     }
 
     void stop()
@@ -221,6 +225,7 @@ struct Same_Worker : juce::Thread
     }
 
     Same_Stream* stream {};
+    double headroom_ms {};
     int extra_latency_samples {};
 
     // The FIFOs' storage (allocated in prepare()), and then the worker's scratch buffers for each
@@ -243,7 +248,7 @@ struct Same_Worker : juce::Thread
     // The controls for the latent edit, set by the audio thread (the worker reads them for every block)
     std::atomic<float> amount {};
 
-    // for the editor
+    // for the editor (reset by reset())
     std::atomic<int> underruns {};
     std::atomic<int> overruns {};
     std::atomic<int> failures {};

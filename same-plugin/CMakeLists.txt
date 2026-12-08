@@ -13,9 +13,9 @@ CPMAddPackage("gh:free-audio/clap-juce-extensions#e44a9e53ea8d22e2fbe2f366921d49
 # The SAME inference engine (and ggml, with Metal on macOS)
 add_subdirectory(../same-engine ${CMAKE_BINARY_DIR}/same-engine EXCLUDE_FROM_ALL)
 
-# For now the plugin loads one model from disk. The streaming setup comes from the model itself.
-set(SAME_MODEL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../runs/export/snaill_L1024_P256_rough/model_f16.gguf"
-    CACHE FILEPATH "The GGUF model that the plugin loads")
+# The plugin loads its models (src/models.h) from disk. The streaming setup comes from each model itself.
+set(SAME_MODELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../runs/export"
+    CACHE PATH "The directory that the plugin loads its GGUF models from")
 
 juce_add_plugin(same_plugin
     COMPANY_NAME chowdsp
@@ -41,7 +41,7 @@ target_compile_definitions(same_plugin
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
-        SAME_MODEL_PATH="${SAME_MODEL_PATH}"
+        SAME_MODELS_DIR="${SAME_MODELS_DIR}"
 )
 
 target_link_libraries(same_plugin

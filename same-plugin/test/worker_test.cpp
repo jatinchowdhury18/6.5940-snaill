@@ -1,15 +1,16 @@
 // Streams a clip through Same_Worker the way a host would (callbacks paced in real time), and
 // compares the output with a whole-clip render, shifted by the latency that the plugin reports.
 //
-// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--amount X] [--dump out.f32]
-//                         [--direct [--gap-ms MS [--spin]]]
+// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--amount X] [--dump out.f32]
+//                         [--direct [--gap-ms MS [--spin]] [--other <model2.gguf>]]
 // The reference is the engine's encode and decode of the whole input (the export's examples/clipN_engine.wav).
 // Since it's a 16-bit WAV, the SNR tops out in the 40s of dB (46.6 dB for clip0, the same as the
 // engine's own whole-clip render gets against it).
 //
 // --direct runs Same_Stream block after block without the worker (offline, so the output is only
 // lookahead_samples behind). --gap-ms sleeps between blocks (like the gaps in real time), or spins
-// the CPU with --spin.
+// the CPU with --spin. --other loads a second model, and runs it on silence after every block (to
+// check that models can take turns, as when switching between them).
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -34,7 +35,7 @@ int main (int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--amount X] [--dump out.f32] [--direct [--gap-ms MS [--spin]]]\n", argv[0]);
+        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--amount X] [--dump out.f32] [--direct [--gap-ms MS [--spin]] [--other <model2.gguf>]]\n", argv[0]);
         return 1;
     }
 
@@ -46,6 +47,8 @@ int main (int argc, char** argv)
     bool spin = false;
     float amount = 0.0f;
     int misalign = 0;
+    const char* other_path = nullptr;
+    double headroom_ms = 35.0;
     for (int i = 4; i < argc; ++i)
     {
         if (std::strcmp (argv[i], "--block") == 0 && i + 1 < argc)
@@ -58,6 +61,10 @@ int main (int argc, char** argv)
             gap_ms = std::atof (argv[++i]);
         else if (std::strcmp (argv[i], "--spin") == 0)
             spin = true;
+        else if (std::strcmp (argv[i], "--headroom-ms") == 0 && i + 1 < argc)
+            headroom_ms = std::atof (argv[++i]); // the worker's compute headroom (see models.h)
+        else if (std::strcmp (argv[i], "--other") == 0 && i + 1 < argc)
+            other_path = argv[++i];
         else if (std::strcmp (argv[i], "--misalign") == 0 && i + 1 < argc)
             misalign = std::atoi (argv[++i]); // the first callback is this many samples short, like a host sending one odd block
         else if (std::strcmp (argv[i], "--amount") == 0 && i + 1 < argc)
@@ -83,8 +90,17 @@ int main (int argc, char** argv)
     const auto sample_rate = (double) stream.config.sample_rate;
     stream.edit_params.amount = amount;
 
+    Same_Stream other {};
+    if (other_path != nullptr && ! same_stream_load (other, other_path, use_gpu))
+    {
+        std::fprintf (stderr, "Couldn't load the other model: %s\n", other.error);
+        return 1;
+    }
+
     if (direct)
     {
+        juce::AudioBuffer<float> other_io { other_path != nullptr ? other.config.n_channels : 0, other_path != nullptr ? other.config.block_samples : 0 };
+        other_io.clear();
         const auto block = stream.config.block_samples;
         const auto latency = stream.config.lookahead_samples; // (offline, so no buffering delay)
         const auto num_blocks = (input.getNumSamples() + latency) / block + 1;
@@ -111,6 +127,12 @@ int main (int argc, char** argv)
             const auto ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
             total_ms += ms;
             max_ms = juce::jmax (max_ms, ms);
+
+            if (other_path != nullptr)
+            {
+                other_io.clear();
+                same_stream_process (other, other_io.getArrayOfReadPointers(), other_io.getArrayOfWritePointers());
+            }
         }
         double signal = 0.0, error = 0.0;
         for (int ch = 0; ch < reference.getNumChannels(); ++ch)
@@ -127,7 +149,7 @@ int main (int argc, char** argv)
     }
 
     Same_Worker worker {};
-    worker.prepare (stream, sample_rate, block_size);
+    worker.prepare (stream, sample_rate, block_size, headroom_ms);
     const auto latency = worker.get_latency_samples();
     std::printf ("%s, block %d, latency %d samples (%.1f ms)\n", ggml_backend_name (stream.model.backend), block_size, latency, 1000.0 * latency / sample_rate);
     worker.amount = amount;

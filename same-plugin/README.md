@@ -9,4 +9,4 @@ cmake -B build -G "Ninja Multi-Config"
 cmake --build build
 ```
 
-Builds VST3, AU, CLAP and Standalone. The host has to run at 44.1 kHz (the model's rate). The model is loaded from disk, from `SAME_MODEL_PATH` (a CMake cache variable, `runs/export/snaill_L1024_P256_rough/model_f16.gguf` by default).
+Builds VST3, AU, CLAP and Standalone. The host has to run at 44.1 kHz (the model's rate). The models (`src/models.h`) are loaded from disk, from `SAME_MODELS_DIR` (a CMake cache variable, `runs/export` by default).

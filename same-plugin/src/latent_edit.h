@@ -26,7 +26,7 @@ inline void edit_latents (std::span<float> latents, int32_t n_latents, int32_t l
         for (int32_t t = 0; t < n_latents; ++t)
         {
             const auto idx = (size_t) (d * n_latents + t);
-            latents[idx] += dist (gen) * params.amount;
+            latents[idx] *= (1.0f + dist (gen) * params.amount * 0.5f);
         }
     }
 }
