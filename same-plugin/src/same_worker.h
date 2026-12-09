@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <semaphore>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -203,7 +204,8 @@ struct Same_Worker : juce::Thread
                     chowdsp::BufferMath::copyBufferData (in_data, block_in, read.startIndex2, read.blockSize1, read.blockSize2);
                 }
 
-                stream->edit_params.amount = amount.load (std::memory_order_relaxed);
+                if (get_edit_params != nullptr)
+                    stream->edit_params = get_edit_params();
                 if (! same_stream_process (*stream, block_in.getArrayOfReadPointers(), block_out.getArrayOfWritePointers()))
                 {
                     failures.fetch_add (1, std::memory_order_relaxed);
@@ -245,8 +247,9 @@ struct Same_Worker : juce::Thread
     // is an atomic plus a syscall to wake the worker, which doesn't block.)
     std::counting_semaphore<> blocks_ready { 0 };
 
-    // The controls for the latent edit, set by the audio thread (the worker reads them for every block)
-    std::atomic<float> amount {};
+    // Reads the controls for the latent edit, on the worker thread before every block (so it has to
+    // be thread safe, e.g. by reading the parameters' atomics). Set it before start().
+    std::function<Latent_Edit_Params()> get_edit_params {};
 
     // for the editor (reset by reset())
     std::atomic<int> underruns {};

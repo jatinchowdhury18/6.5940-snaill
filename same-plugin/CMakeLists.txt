@@ -16,6 +16,8 @@ add_subdirectory(../same-engine ${CMAKE_BINARY_DIR}/same-engine EXCLUDE_FROM_ALL
 # The plugin loads its models (src/models.h) from disk. The streaming setup comes from each model itself.
 set(SAME_MODELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../runs/export"
     CACHE PATH "The directory that the plugin loads its GGUF models from")
+set(SAME_S_MODEL_PATH "$ENV{HOME}/ChowDSP/Research/stable-audio-inference/models/same-s.gguf"
+    CACHE FILEPATH "The released SAME-S model, for comparison")
 
 juce_add_plugin(same_plugin
     COMPANY_NAME chowdsp
@@ -42,6 +44,7 @@ target_compile_definitions(same_plugin
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         SAME_MODELS_DIR="${SAME_MODELS_DIR}"
+        SAME_S_MODEL_PATH="${SAME_S_MODEL_PATH}"
 )
 
 target_link_libraries(same_plugin

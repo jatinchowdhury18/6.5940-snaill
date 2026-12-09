@@ -15,6 +15,8 @@ struct Plugin : chowdsp::PluginBase<State>
                                                             chowdsp::ParameterListenerThread::MessageThread,
                                                             [this]
                                                             { switch_model(); });
+        worker.get_edit_params = [this]
+        { return state.params.get_edit_params(); };
     }
 
     ~Plugin() override
@@ -63,7 +65,6 @@ struct Plugin : chowdsp::PluginBase<State>
         // Without a model, the audio passes through
         if (model_running)
         {
-            worker.amount.store (state.params.amount->getCurrentValue(), std::memory_order_relaxed);
             worker.process (buffer);
             chowdsp::BufferMath::sanitizeBuffer (buffer, 20.0f);
         }

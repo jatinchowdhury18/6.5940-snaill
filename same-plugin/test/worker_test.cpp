@@ -1,7 +1,7 @@
 // Streams a clip through Same_Worker the way a host would (callbacks paced in real time), and
 // compares the output with a whole-clip render, shifted by the latency that the plugin reports.
 //
-// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--amount X] [--dump out.f32]
+// Usage: same_worker_test <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--edit NAME X] [--trim N] [--dump out.f32]
 //                         [--direct [--gap-ms MS [--spin]] [--other <model2.gguf>]]
 // The reference is the engine's encode and decode of the whole input (the export's examples/clipN_engine.wav).
 // Since it's a 16-bit WAV, the SNR tops out in the 40s of dB (46.6 dB for clip0, the same as the
@@ -35,7 +35,7 @@ int main (int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--amount X] [--dump out.f32] [--direct [--gap-ms MS [--spin]] [--other <model2.gguf>]]\n", argv[0]);
+        std::fprintf (stderr, "Usage: %s <model.gguf> <input.wav> <reference.wav> [--block N] [--misalign N] [--cpu] [--headroom-ms MS] [--edit NAME X] [--trim N] [--dump out.f32] [--direct [--gap-ms MS [--spin]] [--other <model2.gguf>]]\n", argv[0]);
         return 1;
     }
 
@@ -45,10 +45,11 @@ int main (int argc, char** argv)
     bool direct = false;
     double gap_ms = 0.0;
     bool spin = false;
-    float amount = 0.0f;
+    Latent_Edit_Params edit_params {};
     int misalign = 0;
     const char* other_path = nullptr;
     double headroom_ms = 35.0;
+    int trim = 0;
     for (int i = 4; i < argc; ++i)
     {
         if (std::strcmp (argv[i], "--block") == 0 && i + 1 < argc)
@@ -61,14 +62,31 @@ int main (int argc, char** argv)
             gap_ms = std::atof (argv[++i]);
         else if (std::strcmp (argv[i], "--spin") == 0)
             spin = true;
+        else if (std::strcmp (argv[i], "--trim") == 0 && i + 1 < argc)
+            trim = std::atoi (argv[++i]); // samples to leave out of the SNR at each end (the whole-clip render's edges differ from a stream's)
         else if (std::strcmp (argv[i], "--headroom-ms") == 0 && i + 1 < argc)
             headroom_ms = std::atof (argv[++i]); // the worker's compute headroom (see models.h)
         else if (std::strcmp (argv[i], "--other") == 0 && i + 1 < argc)
             other_path = argv[++i];
         else if (std::strcmp (argv[i], "--misalign") == 0 && i + 1 < argc)
             misalign = std::atoi (argv[++i]); // the first callback is this many samples short, like a host sending one odd block
-        else if (std::strcmp (argv[i], "--amount") == 0 && i + 1 < argc)
-            amount = (float) std::atof (argv[++i]); // the knob, for the latent edit
+        else if (std::strcmp (argv[i], "--edit") == 0 && i + 2 < argc)
+        {
+            // a latent effect (see latent_edit.h): echo (feedback), blur (ms), stutter (ms, on for the second half of the clip with --direct, or all the time) or stutter_mix
+            const std::string name = argv[++i];
+            const auto value = (float) std::atof (argv[++i]);
+            if (name == "echo")
+                edit_params.echo_feedback = value;
+            else if (name == "blur")
+                edit_params.blur_ms = value;
+            else if (name == "stutter")
+            {
+                edit_params.stutter = true;
+                edit_params.stutter_ms = value;
+            }
+            else if (name == "stutter_mix")
+                edit_params.stutter_mix = value;
+        }
         else if (std::strcmp (argv[i], "--dump") == 0 && i + 1 < argc)
             dump_path = argv[++i]; // the output as raw f32, one channel after the other
     }
@@ -88,7 +106,7 @@ int main (int argc, char** argv)
         return 1;
     }
     const auto sample_rate = (double) stream.config.sample_rate;
-    stream.edit_params.amount = amount;
+    stream.edit_params = edit_params;
 
     Same_Stream other {};
     if (other_path != nullptr && ! same_stream_load (other, other_path, use_gpu))
@@ -122,6 +140,7 @@ int main (int argc, char** argv)
                 else
                     std::this_thread::sleep_until (until);
             }
+            stream.edit_params.stutter = edit_params.stutter && b >= num_blocks / 2;
             const auto t0 = std::chrono::steady_clock::now();
             same_stream_process (stream, ins, outs);
             const auto ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
@@ -134,16 +153,18 @@ int main (int argc, char** argv)
                 same_stream_process (other, other_io.getArrayOfReadPointers(), other_io.getArrayOfWritePointers());
             }
         }
-        double signal = 0.0, error = 0.0;
+        double signal = 0.0, error = 0.0, output_power = 0.0;
         for (int ch = 0; ch < reference.getNumChannels(); ++ch)
-            for (int n = 0; n < reference.getNumSamples(); ++n)
+            for (int n = trim; n < reference.getNumSamples() - trim; ++n)
             {
                 const auto ref = (double) reference.getSample (ch, n);
                 const auto diff = (double) out.getSample (ch, n + latency) - ref;
                 signal += ref * ref;
                 error += diff * diff;
+                output_power += (double) out.getSample (ch, n + latency) * out.getSample (ch, n + latency);
             }
         std::printf ("per block: mean %.1f ms, max %.1f ms\n", total_ms / num_blocks, max_ms);
+        std::printf ("output level against the reference: %.1f dB\n", 10.0 * std::log10 (output_power / signal));
         std::printf ("direct, latency %d: SNR against the whole-clip render: %.1f dB\n", latency, 10.0 * std::log10 (signal / error));
         return 0;
     }
@@ -152,7 +173,8 @@ int main (int argc, char** argv)
     worker.prepare (stream, sample_rate, block_size, headroom_ms);
     const auto latency = worker.get_latency_samples();
     std::printf ("%s, block %d, latency %d samples (%.1f ms)\n", ggml_backend_name (stream.model.backend), block_size, latency, 1000.0 * latency / sample_rate);
-    worker.amount = amount;
+    worker.get_edit_params = [edit_params]
+    { return edit_params; };
     worker.start();
 
     // Run past the end of the input by the latency, so the whole clip comes out
@@ -192,7 +214,7 @@ int main (int argc, char** argv)
     double signal = 0.0, error = 0.0;
     for (int ch = 0; ch < reference.getNumChannels(); ++ch)
     {
-        for (int n = 0; n < reference.getNumSamples(); ++n)
+        for (int n = trim; n < reference.getNumSamples() - trim; ++n)
         {
             const auto ref = (double) reference.getSample (ch, n);
             const auto diff = (double) output.getSample (ch, n + latency) - ref;

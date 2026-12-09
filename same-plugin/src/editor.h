@@ -5,11 +5,15 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     Plugin& plugin;
 
     static constexpr int default_width = 500;
-    static constexpr int default_height = 200;
+    static constexpr int default_height = 500;
+    static constexpr int stutter_height = 50;
     static constexpr int status_height = 45;
 
     chowdsp::ParametersView params_view;
     juce::Label status;
+
+    // Holds the stutter on while it's pressed (the Stutter parameter is a toggle otherwise)
+    juce::TextButton stutter_button { "Stutter (hold)" };
 
     explicit Editor (Plugin& p)
         : AudioProcessorEditor { p },
@@ -18,6 +22,17 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     {
         addAndMakeVisible (params_view);
         addAndMakeVisible (status);
+        addAndMakeVisible (stutter_button);
+        stutter_button.onStateChange = [this]
+        {
+            auto& stutter = *plugin.getState().params.stutter;
+            const auto down = stutter_button.isDown();
+            if (down == stutter.get())
+                return;
+            stutter.beginChangeGesture();
+            stutter.setValueNotifyingHost (down ? 1.0f : 0.0f);
+            stutter.endChangeGesture();
+        };
         status.setJustificationType (juce::Justification::centred);
 
         setSize (default_width, default_height);
@@ -41,6 +56,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     {
         auto bounds = getLocalBounds();
         status.setBounds (bounds.removeFromBottom (status_height));
+        stutter_button.setBounds (bounds.removeFromBottom (stutter_height).reduced (10, 5));
         params_view.setBounds (bounds);
     }
 };
