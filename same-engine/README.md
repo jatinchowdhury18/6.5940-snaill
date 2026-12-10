@@ -7,8 +7,8 @@ Models trained with snaill also have an encoder shortcut: a strided linear map (
 ## Build
 
 ```sh
-cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release -G Ninja
-cmake --build engine/build
+cmake -S same-engine -B same-engine/build -DCMAKE_BUILD_TYPE=Release -G Ninja
+cmake --build same-engine/build
 ```
 
 Uses ggml v0.9.9 (fetched with CPM). Uses Metal by default on MacOS.
@@ -16,5 +16,5 @@ Uses ggml v0.9.9 (fetched with CPM). Uses Metal by default on MacOS.
 ## Benchmark
 
 ```sh
-engine/build/same_bench <model.gguf> --module encoder|decoder --latents N [--runs N] [--gpu] [--f16]
+same-engine/build/same_bench <model.gguf> --module encoder|decoder --latents N [--runs N] [--gpu] [--f16]
 ```
