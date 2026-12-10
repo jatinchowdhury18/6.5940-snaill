@@ -141,8 +141,10 @@ def run_search(
     seed: int = 0,
     device: str = "cpu",
     log: Callable[[str], None] = print,
+    on_trained: Callable | None = None,
 ) -> list[Result]:
-    """Evaluate until the store has n_evals results (safe to resume)"""
+    """Evaluate until the store has n_evals results (safe to resume)
+    on_trained: passed to evaluate (called with each trained candidate and its model)"""
     strat = STRATEGIES[strategy](
         task.space, lambda c: objective.accepts(task, c), objective.score
     )
@@ -151,7 +153,7 @@ def run_search(
     while len(history) < n_evals:
         rng = random.Random(seed * 1_000_003 + len(history))
         cfg = strat.propose(history, rng)
-        r = evaluate(task, cfg, budget, base_seed=seed, device=device)
+        r = evaluate(task, cfg, budget, base_seed=seed, device=device, on_trained=on_trained)
         store.append(r)
         history.append(r)
         log(

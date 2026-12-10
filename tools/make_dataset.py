@@ -8,7 +8,7 @@ as possible.
 Each track is decoded once (ffmpeg) to int16 stereo at 44.1 kHz, saved as <split>/<id>.npy,
 and listed in manifest.json. Load with np.load(path, mmap_mode="r"), shape [frames, 2].
 
-python tools/make_dataset.py --src ~/test_music --out ~/snaill_data/test_music_2h --hours 2
+python tools/make_dataset.py --src ~/test_music --out data/test_music_2h --hours 2
 """
 
 from __future__ import annotations

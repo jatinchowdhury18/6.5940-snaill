@@ -7,6 +7,7 @@ Everything else (search, latency measurement, storage, CLI) is shared
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -41,3 +42,8 @@ class Task(ABC):
     def apply(self, model: nn.Module, x: torch.Tensor) -> torch.Tensor:
         """One non streaming pass on audio [B, 1, T]"""
         return model(x)
+
+    def export(self, model: nn.Module, config: Config, out_dir: Path) -> Path:
+        """Save the model just trained by train_eval into out_dir (a config and a checkpoint that
+        the model family's own training code can resume), return the checkpoint's path"""
+        raise NotImplementedError(f"task {self.name} has no checkpoint export")

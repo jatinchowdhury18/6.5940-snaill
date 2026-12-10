@@ -4,3 +4,7 @@ runs/
 *.egg-info/
 *.pdf
 .DS_Store
+scratch/
+data/
+same-engine/build/
+uv.lock
