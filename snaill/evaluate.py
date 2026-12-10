@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
+from typing import Callable
 import hashlib
 import traceback
 import math
@@ -26,6 +27,7 @@ class Result:
     metrics: dict = field(default_factory=dict)
     latency: dict = field(default_factory=dict)
     error: str = ""
+    checkpoint: str = ""  # Saved model (see run.py), if any
 
     @property
     def loss(self) -> float:
@@ -59,9 +61,12 @@ def evaluate(
     device: str = "cpu",
     n_probes: int = 24,
     tau: float = 0.1,
+    on_trained: Callable[[Result, torch.nn.Module], None] | None = None,
 ) -> Result:
     """static_info, build, train_eval, then measure_latency
-    Failures get recorded in status / error, so a long search survives bad candidates"""
+    Failures get recorded in status / error, so a long search survives bad candidates
+    on_trained(result, model) runs after a successful evaluation, while the trained model exists
+    (to save it). Its errors are printed, and leave the result as it is"""
     key = SearchSpace.key(config)
     seed = candidate_seed(key, base_seed)
     t0 = time.time()
@@ -94,4 +99,9 @@ def evaluate(
         # print(result.error)
         # exit(1)
     result.seconds = time.time() - t0
+    if on_trained is not None and result.status == "ok":
+        try:
+            on_trained(result, model)
+        except Exception:
+            print(f"saving {key} failed:\n{traceback.format_exc(limit=5)}")
     return result

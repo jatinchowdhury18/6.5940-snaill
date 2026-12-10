@@ -41,6 +41,7 @@ import math
 import time
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -50,6 +51,7 @@ from ..analysis import StaticInfo
 from ..data import ClipDataset
 from ..space import Choice, Config, SearchSpace
 from ..task import Task
+from .brave_export import TrainState, export
 from .brave_model import (
     AudioDistanceV1,
     BraveConfig,
@@ -262,6 +264,7 @@ class BraveTask(Task):
             if self.train_data.sample_rate != self.sample_rate:
                 raise ValueError(f"dataset is {self.train_data.sample_rate} Hz, BRAVE runs at {self.sample_rate} Hz")
         self._val_batch: torch.Tensor | None = None
+        self._train_state: TrainState | None = None  # Of the model train_eval trained last, for export
         self._static: dict[str, StaticInfo] = {}
         self.space = SearchSpace(
             [
@@ -358,6 +361,7 @@ class BraveTask(Task):
         return metrics
 
     def train_eval(self, model, config, budget, seed, device):
+        self._train_state = None
         gen = torch.Generator().manual_seed(seed)
         w = self.weights
         distance = self.distance.to(device)
@@ -399,11 +403,26 @@ class BraveTask(Task):
             if not math.isfinite(float(loss.detach())):
                 return {"loss": math.nan, "train_loss": math.nan}
         train_seconds = time.time() - t0
+        self._train_state = TrainState(
+            steps=budget, phase_1_steps=phase_1, gen_opt=gen_opt.state_dict(),
+            discriminator=disc, dis_opt=None if dis_opt is None else dis_opt.state_dict(),
+        )
         model.encoder.warmed_up = False
         metrics = self.validate(model, device)
         metrics.update(train_loss=float(loss.detach()), phase_1_steps=phase_1, train_seconds=train_seconds)
         model.eval()
         return metrics
+
+    def export(self, model: BraveModel, config: Config, out_dir: Path) -> Path:
+        """config.gin and best.ckpt for `rave train --ckpt` (see brave_export.py)
+        The latent PCA comes from the validation clips"""
+        if self._train_state is None:
+            raise RuntimeError("export needs the model train_eval trained last")
+        was_training = model.training
+        try:
+            return export(model, self._train_state, out_dir, latent_clips=self._val())
+        finally:
+            model.train(was_training)
 
     def apply(self, model: nn.Module, x: torch.Tensor) -> torch.Tensor:
         """[B, 1, T] to [B, 1, T], padded to whole latent frames then trimmed, from the latent mean"""
