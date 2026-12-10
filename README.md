@@ -2,7 +2,7 @@
 
 latency-aware neural architecture search for streaming audio autoencoders. candidates are trained for a fixed budget and their latency is measured with onset probes. with approach A, a candidate whose static latency bound is already over the target is skipped before training, and with approach B every candidate is trained. the search then reports the quality versus latency pareto front.
 
-we search two model families, BRAVE [1], a causal convolutional autoencoder from the RAVE family [2], and SAME-S [3], a transformer autoencoder.
+we search two model families, BRAVE [1], a causal convolutional autoencoder from the RAVE family [2], and SAME-S [3], a transformer autoencoder. we also implement a search over a simple wavenet architecture as a toy example to validate the mechanics of the neural architecture search.
 
 final project for MIT 6.5940 (TinyML and efficient deep learning computing), fall 2026, by Jatin Chowdhury, Alex Tung, Facundo Franchino and Suwan Kim.
 
